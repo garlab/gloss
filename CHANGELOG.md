@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.5 (2026-12-03)
 
 - Size inline and display equations in terminal cells so they scale with prose
   in the pager and scrollback, including when terminal pixel dimensions are missing.
