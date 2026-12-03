@@ -330,39 +330,42 @@ pub(super) fn prepare_parts(
     mut image_budget: Option<&mut usize>,
 ) -> Vec<Part> {
     let geometry = options.geometry();
-    let cell_width = u32::from(geometry.cell_width.max(1));
-    let cell_height = u32::from(geometry.cell_height.max(1));
+    let cell = geometry.cell_size();
     // Limit each formula to half the viewport so combined baselines still fit.
-    let max_height = u32::from(geometry.rows.saturating_sub(4).max(1)) * cell_height / 2;
+    let max_height = u32::from(geometry.rows.saturating_sub(4).max(1)) * cell.height / 2;
+    let max_width = width as u32 * cell.width;
     let mut parts = Vec::new();
     for run in runs {
         if let Some(tex) = &run.math
             && options.kitty.is_some()
             && let Some(remaining) = image_budget.as_deref_mut()
-            && *remaining / 4 >= width * cell_width as usize
+            && *remaining / 4 >= max_width as usize
         {
-            let height = max_height.max(1).min(
-                (*remaining / 4 / (width * cell_width as usize)).min(u32::MAX as usize) as u32,
-            );
+            let height = max_height
+                .max(1)
+                .min((*remaining / 4 / max_width as usize).min(u32::MAX as usize) as u32);
             let math = engine.get_or_insert_with(MathEngine::default);
-            match math.render_inline(
+            match math.render(
                 tex,
                 run.source.map(|source| source.start),
+                false,
                 options.font_size,
                 options.theme().ink(run.style),
-                width as u32 * cell_width,
-                height,
+                (max_width, height),
+                Some(cell),
             ) {
                 Ok(image) => {
                     let pixels = image.width as usize * image.height as usize * 4;
-                    *remaining = remaining.saturating_sub(pixels);
-                    parts.push(Part::Image {
-                        columns: image.width.div_ceil(cell_width) as usize,
-                        baseline: image.baseline,
-                        image: Picture::Compressed(image.pixels),
-                        source: Some(run.text),
-                    });
-                    continue;
+                    if pixels <= *remaining {
+                        *remaining -= pixels;
+                        parts.push(Part::Image {
+                            columns: (image.width / cell.width) as usize,
+                            baseline: image.baseline,
+                            image: Picture::Compressed(image.pixels),
+                            source: Some(run.text),
+                        });
+                        continue;
+                    }
                 }
                 Err(error) => warnings.push(format!(
                     "inline math at byte {}: {error}; showing TeX",
@@ -430,8 +433,8 @@ pub(super) fn write_picture(
     loader: &mut crate::images::Loader,
 ) -> io::Result<bool> {
     let geometry = options.geometry();
-    let cell_width = u32::from(geometry.cell_width.max(1));
-    let cell_height = u32::from(geometry.cell_height.max(1));
+    let cell = geometry.cell_size();
+    let cell_height = cell.height;
     if image.width == 0
         || image.height == 0
         || u64::from(image.width) * u64::from(image.height) > 8_000_000
@@ -442,7 +445,7 @@ pub(super) fn write_picture(
             "invalid picture",
         ));
     }
-    let columns = image.width.div_ceil(cell_width) as usize;
+    let columns = image.width.div_ceil(cell.width) as usize;
     let inset = frame.width.saturating_sub(columns) / 2;
     let line = |image: Arc<crate::raster::Raster>| Line {
         columns: inset + columns,
@@ -453,8 +456,7 @@ pub(super) fn write_picture(
                 style: frame.style,
             },
             Part::Image {
-                baseline: image.height as f64
-                    - (cell_height as f64 - (cell_height as f64 * 0.78).floor()),
+                baseline: f64::from(image.height) - f64::from(cell_height - cell.ascent()),
                 image: Picture::Pixels(image),
                 columns,
                 source: None,
@@ -463,7 +465,7 @@ pub(super) fn write_picture(
     };
     let rows = image.height.div_ceil(cell_height);
     if !loader.reserve_output(
-        columns as u64 * u64::from(cell_width) * u64::from(rows) * u64::from(cell_height),
+        columns as u64 * u64::from(cell.width) * u64::from(rows) * u64::from(cell_height),
     ) {
         return Ok(false);
     }
@@ -549,7 +551,8 @@ pub(super) fn write_line(
     };
     let prefix_columns = UnicodeWidthStr::width(prefix.as_str());
     let metrics = line.metrics(geometry);
-    let height = metrics.rows * u32::from(geometry.cell_height.max(1));
+    let cell = geometry.cell_size();
+    let height = metrics.rows * cell.height;
     let fill_width = if frame.style.role == Role::CodeBlock {
         viewport.width
     } else {
@@ -596,21 +599,24 @@ pub(super) fn write_line(
             } => {
                 painter.finish(out)?;
                 let y = (metrics.baseline - baseline).ceil().max(0.) as u32;
-                // Equations are placed natively. Ordinary images keep their
-                // cell-aligned band transport and shared output accounting.
-                let cell_height = u32::from(geometry.cell_height.max(1));
                 let image_row = match image {
-                    Picture::Compressed(_) => y / cell_height,
+                    Picture::Compressed(_) => y / cell.height,
                     Picture::Pixels(_) => 0,
                 };
                 move_rows(out, metrics.text_row, image_row)?;
                 match image {
                     Picture::Compressed(image) => {
-                        kitty::transmit_native(out, image, y % cell_height)?;
+                        debug_assert!(y.is_multiple_of(cell.height));
+                        kitty::transmit_cells(
+                            out,
+                            image,
+                            *columns as u32,
+                            image.height / cell.height,
+                        )?;
                     }
                     Picture::Pixels(image) => {
-                        let width = *columns as u32 * u32::from(geometry.cell_width.max(1));
-                        let image = kitty::pad(image, width, height, 0, y)?;
+                        let width = *columns as u32 * cell.width;
+                        let image = image.padded(width, height, 0, y)?;
                         kitty::transmit(out, &image, *columns as u32, metrics.rows)?;
                     }
                 }
@@ -727,7 +733,7 @@ mod tests {
             height: 157,
             rgba: (0..13 * 157 * 4).map(|i| (i % 251) as u8).collect(),
         });
-        let expected = kitty::pad(&image, 20, 160, 0, 3).unwrap();
+        let expected = image.padded(20, 160, 0, 3).unwrap();
         for rows in [3, 5, 24] {
             let options = Options {
                 kitty: Some(crate::terminal::Geometry {

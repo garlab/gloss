@@ -12,6 +12,28 @@ pub struct Geometry {
     pub cell_height: u16,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CellSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Geometry {
+    pub(crate) fn cell_size(self) -> CellSize {
+        CellSize {
+            width: u32::from(self.cell_width.max(1)),
+            height: u32::from(self.cell_height.max(1)),
+        }
+    }
+}
+
+impl CellSize {
+    /// Estimated baseline of terminal text in pixels from the top of a cell.
+    pub(crate) fn ascent(self) -> u32 {
+        self.height * 78 / 100
+    }
+}
+
 impl Default for Geometry {
     fn default() -> Self {
         Self {
@@ -37,21 +59,31 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn detect() -> Self {
+        Self::detect_with_pixel_status().0
+    }
+
+    /// The flag records whether winsize supplied both cell dimensions.
+    pub(crate) fn detect_with_pixel_status() -> (Self, bool) {
         let interactive = io::stdout().is_terminal();
         let term = std::env::var("TERM").unwrap_or_default();
         let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
         let multiplexer = ["TMUX", "STY", "ZELLIJ"]
             .iter()
             .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
-        let geometry = geometry().unwrap_or_else(|| Geometry {
-            columns: dimension("COLUMNS").unwrap_or(80),
-            rows: dimension("LINES").unwrap_or(24),
-            ..Geometry::default()
+        let (geometry, cell_pixels_reported) = geometry().unwrap_or_else(|| {
+            (
+                Geometry {
+                    columns: dimension("COLUMNS").unwrap_or(80),
+                    rows: dimension("LINES").unwrap_or(24),
+                    ..Geometry::default()
+                },
+                false,
+            )
         });
         let styled = interactive
             && term != "dumb"
             && std::env::var_os("NO_COLOR").is_none_or(|s| s.is_empty());
-        Self {
+        let terminal = Self {
             interactive,
             links_allowed: interactive && !multiplexer && term != "dumb",
             light_background: std::env::var("COLORFGBG")
@@ -67,7 +99,8 @@ impl Terminal {
                 && term != "dumb"
                 && geometry.columns >= 4
                 && geometry.rows >= 5,
-        }
+        };
+        (terminal, cell_pixels_reported)
     }
 }
 
@@ -156,7 +189,7 @@ fn kitty_hint(term: &str, program: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn geometry() -> Option<Geometry> {
+fn geometry() -> Option<(Geometry, bool)> {
     use std::os::fd::AsRawFd;
     let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
     // SAFETY: TIOCGWINSZ writes one winsize into valid, correctly sized storage;
@@ -184,32 +217,27 @@ fn geometry() -> Option<Geometry> {
     } else {
         dimension("LINES").unwrap_or(defaults.rows)
     };
-    Some(
+    // With just one pixel dimension, keep the fallback cell's 1:2 aspect ratio.
+    let reported = (size.ws_xpixel / columns, size.ws_ypixel / rows);
+    let (cell_width, cell_height) = match reported {
+        (0, 0) => (defaults.cell_width, defaults.cell_height),
+        (0, height) => (height.div_ceil(2), height),
+        (width, 0) => (width, width.saturating_mul(2)),
+        reported => reported,
+    };
+    Some((
         Geometry {
             columns,
             rows,
-            cell_width: (size.ws_xpixel / columns).max(1),
-            cell_height: (size.ws_ypixel / rows).max(1),
-        }
-        .with_cell_fallback(size.ws_xpixel == 0, size.ws_ypixel == 0, defaults),
-    )
-}
-
-#[cfg(unix)]
-impl Geometry {
-    fn with_cell_fallback(mut self, width: bool, height: bool, defaults: Self) -> Self {
-        if width {
-            self.cell_width = defaults.cell_width;
-        }
-        if height {
-            self.cell_height = defaults.cell_height;
-        }
-        self
-    }
+            cell_width,
+            cell_height,
+        },
+        reported.0 > 0 && reported.1 > 0,
+    ))
 }
 
 #[cfg(not(unix))]
-fn geometry() -> Option<Geometry> {
+fn geometry() -> Option<(Geometry, bool)> {
     None
 }
 

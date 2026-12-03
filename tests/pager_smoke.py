@@ -34,8 +34,12 @@ def terminal_settings(fd):
 
 
 class Screen:
-    def __init__(self, columns, rows):
+    def __init__(self, columns, rows, cell_pixels):
         self.columns, self.rows = columns, rows
+        self.cell_pixels = cell_pixels
+        self.expected_cells = {cell_pixels}
+        self.drawn_cells = set()
+        self.cell_queries = 0
         self.cells = {}
         self.row = self.column = 0
         self.pending = bytearray()
@@ -70,11 +74,15 @@ class Screen:
             assert 0 <= y < height and 0 < h <= height - y
             if b"c" in fields or b"r" in fields:
                 columns, rows = int(fields[b"c"]), int(fields[b"r"])
-                assert w == width == columns * 10 and h == rows * 20
+                cell = (w // columns, h // rows)
+                assert w == width == columns * cell[0] and h == rows * cell[1]
+                assert cell in self.expected_cells, f"unexpected pixels per cell {cell}"
+                self.drawn_cells.add(cell)
             else:
                 offset = int(fields[b"Y"])
-                assert 0 <= offset < 20 and w == width
-                columns, rows = (w + 9) // 10, (offset + h + 19) // 20
+                cw, ch = self.cell_pixels
+                assert 0 <= offset < ch and w == width
+                columns, rows = (w + cw - 1) // cw, (offset + h + ch - 1) // ch
             assert 0 <= self.row and self.row + rows <= self.rows - 1, "image covers footer"
             assert 0 <= self.column and self.column + columns < self.columns
             self.cropped |= y > 0 or h < height
@@ -137,6 +145,9 @@ class Screen:
                 elif op == b"K":
                     assert values == [2]
                     self.cells = {pos: char for pos, char in self.cells.items() if pos[0] != self.row}
+                elif op == b"t":
+                    assert values == [16]
+                    self.cell_queries += 1
                 else:
                     assert op == b"m", f"unexpected CSI {params!r} {op!r}"
                     if values == [0] and self.row == self.rows - 1 and self.column > 0:
@@ -161,10 +172,11 @@ class Screen:
 
 
 class Pager:
-    def __init__(self, source="", args=(), file=None, columns=80, rows=12, env=None):
+    def __init__(self, source="", args=(), file=None, columns=80, rows=12, env=None, cell_pixels=(10, 20)):
         self.master, self.slave = pty.openpty()
         self.saved = terminal_settings(self.slave)
-        self.screen = Screen(columns, rows)
+        self.cell_pixels = cell_pixels
+        self.screen = Screen(columns, rows, cell_pixels if all(cell_pixels) else (10, 20))
         self.resize(columns, rows)
         variables = dict(os.environ, TERM="xterm-ghostty", TERM_PROGRAM="ghostty")
         for key in ("TMUX", "STY", "ZELLIJ", "NO_COLOR", "COLORFGBG"):
@@ -185,7 +197,8 @@ class Pager:
 
     def resize(self, columns, rows):
         self.screen.columns, self.screen.rows = columns, rows
-        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, columns * 10, rows * 20))
+        cw, ch = self.cell_pixels
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, columns * cw, rows * ch))
 
     def pump(self, seconds=0.05):
         if select.select([self.master], [], [], seconds)[0]:
@@ -278,11 +291,74 @@ class PagerSmoke(unittest.TestCase):
         for _ in range(4):
             p.keys("j")
         self.assertTrue(p.screen.cropped)
+        placements = re.findall(rb"\x1b_Ga=p,([^;]+);", p.output)
+        self.assertTrue(placements)
+        self.assertTrue(all(b",c=" in header and b",r=" in header for header in placements))
         p.keys("G", "Line 19")
         self.assertFalse(p.screen.images)
         p.keys("g", "Start")
         self.assertGreater(p.screen.uploads, uploaded)
         p.close()
+
+    def test_missing_cell_pixels_match_reported_and_explicit_geometry(self):
+        source = "Start $x^2$ here.\n\n$$\\sum_{i=1}^n i$$\n\nEnd"
+        def graphics(p):
+            return sorted((pos, p.screen.images[i], p.screen.image_checksums[i])
+                          for i, pos in p.screen.placements.items())
+
+        for font in [(), ("--font-size", "23")]:
+            native = self.pager(source, cell_pixels=(17, 37), args=font)
+            native.ready("End")
+            expected = graphics(native)
+            self.assertEqual(len(expected), 2)
+            self.assertEqual(native.screen.cell_queries, 0)
+            native.close()
+
+            override = self.pager(source, cell_pixels=(0, 0), args=("--cell-size", "17x37", *font))
+            override.screen.expected_cells = {(17, 37)}
+            override.ready("End")
+            self.assertEqual(graphics(override), expected)
+            self.assertEqual(override.screen.cell_queries, 0)
+            override.close()
+
+            p = self.pager(source, cell_pixels=(0, 0), args=font)
+            p.screen.expected_cells.add((17, 37))
+            p.until(lambda: p.screen.cell_queries == 1)
+            os.write(p.master, b"\x1b[6;37;17t")
+            p.until(lambda: graphics(p) == expected)
+            self.assertEqual(p.screen.cell_queries, 1)
+            # A report without a pending query is ignored, including inside a search.
+            p.keys("/Sta\x1b[6;55;25trt\r", "Found: Start")
+            self.assertEqual(graphics(p), expected)
+            p.screen.expected_cells.add((19, 41))
+            p.resize(75, 12)
+            p.until(lambda: p.screen.cell_queries == 2)
+            os.write(p.master, b"\x1b[6;41;19t")
+            p.until(lambda: (19, 41) in p.screen.drawn_cells)
+            p.close()
+
+    def test_unanswered_cell_query_uses_fallback_and_keeps_keys_responsive(self):
+        p = self.pager("Start $x$.\n\nEnd", cell_pixels=(0, 0))
+        p.ready("End")
+        self.assertEqual(p.screen.drawn_cells, {(10, 20)})
+        p.keys("/End\r", "Found: End")
+        deadline = time.monotonic() + 1.05
+        while time.monotonic() < deadline:
+            p.pump(max(0, deadline - time.monotonic()))
+        p.keys("/St\x1b[6;37;17tart\r", "Found: Start")
+        self.assertEqual(p.screen.cell_queries, 1)
+        p.screen.expected_cells.add((17, 37))
+        p.keys("r")
+        p.until(lambda: p.screen.cell_queries == 2)
+        os.write(p.master, b"\x1b[6;37;17t")
+        p.until(lambda: (17, 37) in p.screen.drawn_cells)
+        p.close()
+
+        for args in [("--math", "tex"), ("--input-format", "code")]:
+            plain = self.pager("Start $x$.", cell_pixels=(0, 0), args=args)
+            plain.ready("Start")
+            self.assertEqual(plain.screen.cell_queries, 0)
+            plain.close()
 
     def test_tall_mermaid_scrolls_across_bands_and_reflows(self):
         diagram = "flowchart TD\n" + "\n".join(f"N{i} --> N{i+1}" for i in range(12))

@@ -30,13 +30,15 @@ OSC = re.compile(rb"\x1b\]8;;[^\x1b\x07]*(?:\x1b\\|\x07)")
 CSI = re.compile(rb"\x1b\[([0-9;]*)([A-Za-z])")
 
 
-def terminal(source=SAMPLE, args=(), columns=80, rows=24, variables=None, file=None, cwd=None):
+def terminal(source=SAMPLE, args=(), columns=80, rows=24, variables=None, file=None, cwd=None,
+             cell_pixels=(10, 20)):
     master, slave = pty.openpty()
     # Capture renderer bytes without platform-dependent newline conversion.
     settings = termios.tcgetattr(slave)
     settings[1] &= ~termios.OPOST
     termios.tcsetattr(slave, termios.TCSANOW, settings)
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, columns * 10, rows * 20))
+    cw, ch = cell_pixels
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, columns * cw, rows * ch))
     env = dict(os.environ, TERM="xterm-ghostty", TERM_PROGRAM="ghostty")
     for name in ("TMUX", "STY", "ZELLIJ", "NO_COLOR", "COLORFGBG"):
         env.pop(name, None)
@@ -300,6 +302,32 @@ class TerminalSmoke(unittest.TestCase):
             output, error = terminal(args=["--cell-size", size])
             self.assertFalse(error)
             self.assertEqual(len(screen(output, 80, cell_width=width, cell_height=height)), 3)
+
+    def test_inline_and_display_ink_scale_with_cells_when_pixel_dimensions_are_missing(self):
+        source = "Before $x$ and $p_0 + p_1$ after.\n\n$$x^2 + y^2$$\n"
+
+        def ink_sizes(cell_pixels):
+            output, error = terminal(source, cell_pixels=cell_pixels)
+            self.assertFalse(error)
+            placements = [m[1].split(b";", 1)[0] for m in GRAPHICS.finditer(output)
+                          if m[1].startswith(b"a=T,")]
+            sizes = []
+            for placement, (width, height, rgba) in zip(placements, decoded_graphics(output)):
+                fields = dict(pair.split(b"=") for pair in placement.split(b","))
+                # Project the ink into a terminal whose actual cells are 20 by 40.
+                sx = int(fields[b"c"]) * 20 / width
+                sy = int(fields[b"r"]) * 40 / height
+                ink = [(i % width, i // width) for i, alpha in enumerate(rgba[3::4]) if alpha > 32]
+                xs, ys = zip(*ink)
+                sizes.append(((max(xs) - min(xs) + 1) * sx, (max(ys) - min(ys) + 1) * sy))
+            self.assertEqual(len(sizes), 3)
+            return sizes
+
+        reported = ink_sizes((20, 40))
+        for missing in [(0, 0), (20, 0), (0, 40)]:
+            for fallback, reference in zip(ink_sizes(missing), reported):
+                for a, b in zip(fallback, reference):
+                    self.assertAlmostEqual(a, b, delta=2)
 
     def test_auto_ghostty_renders_inline_math_without_replacing_prose(self):
         output, error = terminal()
@@ -935,6 +963,16 @@ class TerminalSmoke(unittest.TestCase):
         self.assertEqual(attributes_at(output), dict(
             foreground=None, background=None, bold=False, italic=False,
             underline=False, strike=False))
+
+    def test_strong_prose_uses_an_accent_and_keeps_link_and_code_colors(self):
+        source = "**14 March 2025.** Body **[label](https://example.org) and `code`**\n"
+        for theme, body, strong, link, code in [
+                ("dark", 252, 222, 86, 210), ("light", 238, 94, 29, 130)]:
+            output, error = terminal(source, args=("--theme", theme))
+            self.assertFalse(error)
+            self.assertTrue(attributes_at(output, b"14 March")["bold"])
+            for word, color in [(b"14 March", strong), (b"Body", body), (b"label", link), (b"code", code)]:
+                self.assertEqual(attributes_at(output, word)["foreground"], color)
 
     def test_standalone_yaml_reuses_fenced_colors_and_keeps_comments_literal(self):
         file = Path(__file__).resolve().parent / "fixtures" / "code.yaml"

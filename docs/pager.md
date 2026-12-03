@@ -18,10 +18,9 @@ reloads; the pager does not retain every raster or the full ANSI output in RAM. 
 
 Only visible rows are replayed. Kitty image numbers identify uploads owned by
 this view; adjacent scroll positions reuse visible image data. Cropping happens
-in source pixels so partial equations and diagrams retain their scale. Native
-math placements preserve their within-cell pixel offsets when clipped at either
-viewport edge. Leaving
-the viewport frees an image's terminal data. Reload, resize, suspension, and exit
+in source pixels, with a matching target rectangle in cells so partial equations
+and diagrams retain their scale at either viewport edge. Leaving the viewport
+frees an image's terminal data. Reload, resize, suspension, and exit
 clear owned uploads. No global image-delete command is sent. Text rows are erased
 individually because a full display erase would also evict Kitty graphics.
 
@@ -73,6 +72,10 @@ cursor or a full document diff.
 
 Input comes from `/dev/tty`, independently of document stdin. Escape sequences,
 UTF-8 keys, and bracketed paste have bounded decoding; bracketed paste is ignored.
+When equation graphics need missing cell dimensions, the pager requests the
+device-pixel cell size on that channel. A changed measurement reflows the page.
+Reload with `r` to refresh after a zoom change that keeps the same rows and columns.
+See [terminal discovery](terminal-detection.md).
 The terminal guard restores termios, cursor visibility, hyperlinks, and the
 previous screen on quit, errors, and unwinding. SIGINT, SIGTERM, SIGHUP and SIGQUIT
 request cleanup. Ctrl-Z/SIGTSTP restore the screen before suspending; resumption

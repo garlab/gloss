@@ -15,9 +15,9 @@ use katex_native::{
     raster,
 };
 
-/// Math-specific baseline metadata around compressed pixels. Equations are
-/// placed whole at native size, so their pixels are compressed once, right
-/// after rasterization, and cache hits transmit the same bytes.
+use crate::terminal::CellSize;
+
+/// Math-specific baseline metadata around pixels compressed once after layout.
 #[derive(Clone)]
 pub struct Raster {
     pub pixels: Arc<crate::raster::Compressed>,
@@ -34,13 +34,46 @@ impl std::ops::Deref for Raster {
 impl TryFrom<raster::Raster> for Raster {
     type Error = String;
     fn try_from(value: raster::Raster) -> Result<Self, String> {
-        let pixels = crate::raster::Raster {
+        Self::encode(value, None, false)
+    }
+}
+
+impl Raster {
+    fn encode(
+        value: raster::Raster,
+        cell: Option<CellSize>,
+        display: bool,
+    ) -> Result<Self, String> {
+        let mut baseline = value.baseline;
+        let mut pixels = crate::raster::Raster {
             width: value.width,
             height: value.height,
             rgba: value.rgba,
         };
+        if let Some(cell) = cell {
+            let width = pixels.width.next_multiple_of(cell.width);
+            let (x, y) = if display {
+                (
+                    (width - pixels.width) / 2,
+                    (pixels.height.next_multiple_of(cell.height) - pixels.height) / 2,
+                )
+            } else {
+                // Every text baseline falls at the same pixel within its row.
+                // Pad only to this formula's cells, even beside taller neighbors.
+                baseline = baseline.floor();
+                let y = (f64::from(cell.ascent()) - baseline).rem_euclid(f64::from(cell.height));
+                (0, y as u32)
+            };
+            let height = (y + pixels.height).next_multiple_of(cell.height);
+            if width != pixels.width || height != pixels.height {
+                pixels = pixels
+                    .padded(width, height, x, y)
+                    .map_err(|e| e.to_string())?;
+            }
+            baseline += f64::from(y);
+        }
         Ok(Self {
-            baseline: value.baseline,
+            baseline,
             pixels: Arc::new(pixels.compress().map_err(|error| error.to_string())?),
         })
     }
@@ -67,6 +100,7 @@ const CACHE_SOURCE_BYTES: usize = 16 * 1024;
 #[derive(PartialEq, Eq, Hash)]
 struct Parameters {
     display: bool,
+    cell: Option<CellSize>,
     font_size: u64,
     color: [u8; 4],
     width: u32,
@@ -225,7 +259,15 @@ impl MathEngine {
         max_width: u32,
         max_height: u32,
     ) -> Result<Raster, String> {
-        self.render(tex, at, false, font_size, color, max_width, max_height)
+        self.render(
+            tex,
+            at,
+            false,
+            font_size,
+            color,
+            (max_width, max_height),
+            None,
+        )
     }
 
     /// Rasterize display math, shrinking to fit the given pixel bounds.
@@ -239,19 +281,27 @@ impl MathEngine {
         max_width: u32,
         max_height: u32,
     ) -> Result<Raster, String> {
-        self.render(tex, at, true, font_size, color, max_width, max_height)
+        self.render(
+            tex,
+            at,
+            true,
+            font_size,
+            color,
+            (max_width, max_height),
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render(
+    pub(crate) fn render(
         &mut self,
         tex: &str,
         at: Option<usize>,
         display: bool,
         font_size: f64,
         color: Color,
-        max_width: u32,
-        max_height: u32,
+        (max_width, max_height): (u32, u32),
+        cell: Option<CellSize>,
     ) -> Result<Raster, String> {
         if !font_size.is_finite() || font_size <= 0. || max_width == 0 || max_height == 0 {
             return Err("invalid formula dimensions".into());
@@ -266,6 +316,7 @@ impl MathEngine {
         let macros = macros.filter(|m| !m.is_empty());
         let parameters = Parameters {
             display,
+            cell,
             font_size: font_size.to_bits(),
             color: [color.r, color.g, color.b, color.a],
             width: max_width,
@@ -317,10 +368,10 @@ impl MathEngine {
         } else {
             body
         };
+        let result = Raster::encode(result, cell, display)?;
         if display {
             self.next_number = self.next_number.saturating_add(layout.equation_numbers);
         }
-        let result = Raster::try_from(result)?;
         let bytes = result
             .data
             .len()
@@ -382,6 +433,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cell_padding_preserves_inline_ink_and_cache_entries_follow_the_grid() {
+        let mut engine = MathEngine::default();
+        let color = Color {
+            r: 200,
+            g: 200,
+            b: 200,
+            a: 255,
+        };
+        let mut render = |cell| {
+            engine
+                .render(r"\frac{a}{b}", None, false, 24., color, (800, 400), cell)
+                .unwrap()
+        };
+        let tight = render(None);
+        let ink = tight.decompress().unwrap();
+        for cell in [
+            CellSize {
+                width: 10,
+                height: 20,
+            },
+            CellSize {
+                width: 17,
+                height: 37,
+            },
+        ] {
+            let aligned = render(Some(cell));
+            assert_eq!(aligned.width % cell.width, 0);
+            assert_eq!(aligned.height % cell.height, 0);
+            assert_eq!(
+                aligned.baseline % f64::from(cell.height),
+                f64::from(cell.ascent())
+            );
+            let top = (aligned.baseline - tight.baseline.floor()) as usize;
+            let mut expected = vec![0; aligned.width as usize * aligned.height as usize * 4];
+            for (row, pixels) in ink.chunks_exact(tight.width as usize * 4).enumerate() {
+                let start = (row + top) * aligned.width as usize * 4;
+                expected[start..start + pixels.len()].copy_from_slice(pixels);
+            }
+            assert_eq!(aligned.decompress().unwrap(), expected);
+            assert!(Arc::ptr_eq(&aligned.pixels, &render(Some(cell)).pixels));
+        }
+    }
+
+    #[test]
     fn cache_shares_pixels_but_separates_bounds_colors_and_numbering() {
         let mut engine = MathEngine::default();
         let color = Color {
@@ -426,6 +521,7 @@ mod tests {
     fn cache_evicts_least_recently_used_entries_within_both_budgets() {
         let parameters = |number| Parameters {
             display: false,
+            cell: None,
             font_size: 0,
             color: [0; 4],
             width: 1,

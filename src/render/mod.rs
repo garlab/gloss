@@ -437,17 +437,18 @@ impl<'a, W: Write> Renderer<'a, W> {
                     let inset = (style.quote_depth.saturating_mul(2) + style.indent)
                         .min(viewport.width.saturating_sub(4));
                     let content_width = viewport.width - inset;
-                    let width = content_width as u32 * u32::from(geometry.cell_width.max(1));
-                    let height = u32::from(geometry.rows.saturating_sub(2).max(1))
-                        * u32::from(geometry.cell_height.max(1));
+                    let cell = geometry.cell_size();
+                    let width = content_width as u32 * cell.width;
+                    let height = u32::from(geometry.rows.saturating_sub(2).max(1)) * cell.height;
                     let math = engine.get_or_insert_with(MathEngine::default);
-                    match math.render_display(
+                    match math.render(
                         tex,
                         Some(source.start),
+                        true,
                         options.font_size,
                         options.theme().ink(*style),
-                        width,
-                        height,
+                        (width, height),
+                        Some(cell),
                     ) {
                         Ok(raster) => {
                             kitty::write_display(

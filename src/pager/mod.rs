@@ -5,7 +5,10 @@ mod watch;
 mod worker;
 
 pub use crate::input::{read, read_file};
-use crate::{render, terminal::Geometry};
+use crate::{
+    render,
+    terminal::{Geometry, Terminal},
+};
 use record::Page;
 use std::{
     collections::BTreeMap,
@@ -402,10 +405,39 @@ pub fn run(
     watch: bool,
     options: impl Fn() -> render::Options,
 ) -> io::Result<()> {
+    run_with(source, input, watch, |_| Ok(options()))
+}
+
+/// Detect terminal geometry for each redraw. When requested, ask for the
+/// physical cell size if winsize supplies incomplete pixel dimensions.
+pub fn run_in_terminal(
+    source: String,
+    input: crate::input::Input,
+    watch: bool,
+    query_missing_pixels: bool,
+    options: impl Fn(Terminal) -> render::Options,
+) -> io::Result<()> {
+    run_with(source, input, watch, |tty| {
+        let (mut terminal, pixels_reported) = Terminal::detect_with_pixel_status();
+        let query = query_missing_pixels && terminal.graphics_allowed && !pixels_reported;
+        if let Some((width, height)) = tty.cell_size(query.then_some(terminal.geometry))? {
+            terminal.geometry.cell_width = width;
+            terminal.geometry.cell_height = height;
+        }
+        Ok(options(terminal))
+    })
+}
+
+fn run_with(
+    source: String,
+    input: crate::input::Input,
+    watch: bool,
+    options: impl Fn(&mut Session) -> io::Result<render::Options>,
+) -> io::Result<()> {
     // Declaration order makes terminal restoration precede worker shutdown.
     let worker = Worker::new()?;
     let mut tty = Session::open()?;
-    let (screen, mut current_options) = prepare(options());
+    let (screen, mut current_options) = prepare(options(&mut tty)?);
     let mut source = Arc::new(source);
     // What row anchors index, when it differs from `source`.
     let mut text: Option<Arc<str>> = None;
@@ -520,7 +552,7 @@ pub fn run(
         // poll. Never emit rows laid out for a wider viewport after a resize.
         if dirty || checked.elapsed() >= Duration::from_millis(200) {
             checked = Instant::now();
-            let (screen, next) = prepare(options());
+            let (screen, next) = prepare(options(&mut tty)?);
             if screen != view.screen {
                 view.screen = screen;
                 current_options = next;
@@ -537,19 +569,23 @@ pub fn run(
             if view.search.is_some() { 0 } else { 50 },
             worker.wakeup_fd(),
         )? {
-            if key == Key::Char('\x1a') {
+            if let Key::CellSize(width, height) = key {
+                dirty |= tty.accept_cell_size(width, height);
+            } else if key == Key::Char('\x1a') {
                 view.graphics.clear(tty.out())?;
                 tty.suspend()?;
                 dirty = true;
                 continue;
-            }
-            if view.prompt.is_none() && key == Key::Char('r') {
+            } else if view.prompt.is_none() && key == Key::Char('r') {
+                tty.refresh_cell_size();
                 force = true;
                 reload = true;
+                dirty = true;
             } else if !view.key(key) {
                 break;
+            } else {
+                dirty = true;
             }
-            dirty = true;
         }
         if reload {
             // An unchanged file must still finish an outstanding resize/initial render.

@@ -42,6 +42,7 @@ impl Theme {
                 (if self.light { light } else { dark }, None)
             }
             Role::LinkTarget | Role::MathSource => (muted, None),
+            Role::Body if style.bold => (if self.light { 94 } else { 222 }, None),
             Role::Body if style.quote_depth > 0 => (muted, None),
             Role::Body => (body, None),
         };

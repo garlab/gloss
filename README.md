@@ -147,17 +147,22 @@ source. See [Mermaid](docs/mermaid.md), [SGF](docs/sgf.md), and
 ## Terminal output
 
 Graphics are used in sessions identified as Ghostty or Kitty by `TERM` or
-`TERM_PROGRAM`, without probing the terminal. Other terminals, tmux, screen,
+`TERM_PROGRAM`. Other terminals, tmux, screen,
 Zellij, `TERM=dumb`, and very small windows keep equations as selectable TeX,
 and diagrams, boards, and images as code or references. Each kind of graphics
 can be forced or disabled independently.
 
 The reading column is at most 80 cells wide, with two-column margins that shrink
-in narrow windows. Equations follow the terminal's cell height and shrink to
-fit; images and diagrams fit the column without enlargement, and tall diagrams
+in narrow windows. Equations scale with the surrounding text. When the terminal
+window size omits pixel dimensions, the pager asks for the cell size so it can
+draw sharp equations on high-density displays. For direct scrollback output in
+such a terminal, use `--cell-size WIDTHxHEIGHT` with the cell size in device
+pixels. Long equations shrink to fit the column.
+Images and diagrams fit the column without enlargement, and tall diagrams
 continue down the page. Tables wrap within the column, and narrow windows show
 numbered cells instead. The theme follows `COLORFGBG` when available and is dark
-otherwise. A nonempty `NO_COLOR` disables text styling but not images.
+otherwise. Strong emphasis in prose uses a bold accent color. A nonempty
+`NO_COLOR` disables text styling but not images.
 
 | Option | Behavior |
 | --- | --- |

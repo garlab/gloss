@@ -28,8 +28,8 @@ pub enum Part {
     },
 }
 
-/// An image part's pixels. Equations arrive compressed and are placed at native
-/// size; pictures keep RGBA for cell padding and banding.
+/// Equations arrive padded to their own cells and compressed. Other pictures
+/// keep RGBA for cell padding and banding.
 #[derive(Clone)]
 pub enum Picture {
     Pixels(Arc<Raster>),
@@ -85,8 +85,9 @@ impl Line {
     /// is estimated at 78% of a cell; enough complete rows are reserved above and
     /// below it to keep fractions, roots, and neighboring text from overlapping.
     pub fn metrics(&self, geometry: Geometry) -> Metrics {
-        let cell_height = u32::from(geometry.cell_height.max(1));
-        let ascent = (f64::from(cell_height) * 0.78).floor();
+        let cell = geometry.cell_size();
+        let cell_height = cell.height;
+        let ascent = f64::from(cell.ascent());
         let above = self
             .parts
             .iter()

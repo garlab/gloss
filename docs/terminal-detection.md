@@ -1,16 +1,28 @@
 # Terminal discovery and overrides
 
-Discovery does not read terminal replies, change input modes, or consume keyboard
-input. A file invocation leaves stdin untouched. A stdin invocation reads the
-Markdown stream normally. Pipes and explicit text/source exports bypass graphics
-and hyperlinks regardless of the requested theme or geometry.
+A file invocation leaves stdin untouched. A stdin invocation reads the document
+stream normally. Direct output uses passive terminal discovery. The interactive
+pager can also receive cell-size reports on its controlling terminal. Pipes and
+explicit text/source exports bypass graphics and hyperlinks.
 
 ## Geometry
 
 On Unix, `TIOCGWINSZ` supplies rows, columns, and available pixel dimensions.
 Reported rows and columns take precedence over the `COLUMNS` and `LINES`
 environment hints; valid positive hints supply missing values. The final defaults
-are 80 columns and 24 rows. Missing pixel dimensions use 10 by 20 pixel cells.
+are 80 columns and 24 rows. With one pixel dimension, gloss estimates the other
+using a 1:2 cell aspect ratio. With neither, it uses a 10 by 20 pixel estimate.
+Equations occupy an explicit rectangle of cells, so their displayed size follows
+the text. Rasterizing at the cell's actual device resolution preserves fine strokes.
+
+When a Markdown or LaTeX document uses equation graphics and either pixel
+dimension is missing, the pager sends the xterm cell-size request (`CSI 16 t`).
+It renders immediately using the available geometry. A valid
+`CSI 6 ; height ; width t` reply within one second updates the raster
+resolution through the normal reflow path. Each
+dimension must be 1 through 512 device pixels. An unanswered request leaves the
+estimate in use. A grid change, manual reload (`r`), or resume can refresh the
+measurement. Complete window dimensions and explicit cell sizes bypass the query.
 
 `--cell-size WIDTHxHEIGHT` overrides cell dimensions. Each dimension must be from
 1 through 512 pixels, for example `--cell-size 12x24`. This affects equation size,
@@ -39,19 +51,13 @@ and explicitly selected geometry intact.
 Automatic graphics selection still uses Ghostty/Kitty environment hints.
 Explicit graphics and link overrides remain available. Multiplexers, dumb
 terminals, and very small windows retain their existing graphics restrictions.
-No extra subprocess, startup timeout, or terminal-query traffic is introduced.
-
-Active capability, cell-size, and OSC color queries remain future work. A
-short-lived scrollback writer cannot portably restore unrelated keypresses to
-the shell after reading a terminal reply. The pager owns terminal input and is
-the appropriate place to add reply handling, but does not query capabilities yet.
-It would need to separate bounded replies from navigation input.
-Queries must preserve document stdin, have strict byte/time limits, restore
-terminal state, and fall back when a terminal does not answer.
+The pager decodes cell-size replies alongside navigation and search input on
+`/dev/tty`. Active graphics capability and OSC color queries remain future work.
+Direct scrollback output leaves keyboard input with the shell.
 
 ## Verification boundary
 
-The PTY suite checks theme precedence, cell overrides at multiple sizes, narrow
+The PTY suite checks theme precedence, cell-size replies and overrides, narrow
 windows, compressed graphics, link scoping, and fallback policies. Payload tests
 inflate transmitted images and validate their dimensions and pixels. These
 checks do not measure emulator rendering, GPU work, terminal memory, native mouse

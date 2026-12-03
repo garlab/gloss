@@ -37,7 +37,7 @@ are not implemented.
 | First 64 rows and 64 KiB of decoded text per table | Bound width estimation; later content wraps to the chosen widths. |
 | 64 KiB of decoded text per cell | A larger cell switches its row to numbered cells. |
 | 256 KiB of decoded text, 4,096 inline runs, and 32 formulas per row | An over-limit row uses numbered cells. |
-| 8 MiB of retained unpadded equation pixels per grid row | Reduce fitting height to the remaining budget; preserve TeX when no image can fit. |
+| 8 MiB of equation pixels per grid row, including cell padding | Reduce fitting height to the remaining budget and keep TeX for formulas whose padded image exceeds it. |
 
 Width sampling never truncates output. All rows and cells are rendered, including
 content beyond the sample and cells beyond the column limit. Fallback shows

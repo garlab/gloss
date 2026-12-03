@@ -19,17 +19,21 @@ pub fn write_display(
     left: usize,
     content_width: usize,
 ) -> io::Result<()> {
-    let columns = raster.width.div_ceil(u32::from(geometry.cell_width.max(1)));
-    let rows = raster
-        .height
-        .div_ceil(u32::from(geometry.cell_height.max(1)));
-    let height = rows * u32::from(geometry.cell_height.max(1));
+    let cell = geometry.cell_size();
+    let columns = raster.width.div_ceil(cell.width);
+    let rows = raster.height.div_ceil(cell.height);
+    let height = rows * cell.height;
     reserve(out, rows)?;
     let margin = left as u32 + (content_width as u32).saturating_sub(columns) / 2;
     if margin > 0 {
         write!(out, "\x1b[{margin}C")?;
     }
-    transmit_native(out, raster, (height - raster.height) / 2)?;
+    if raster.width == columns * cell.width && raster.height == height {
+        transmit_cells(out, raster, columns, rows)?;
+    } else {
+        // Library callers can also supply a tight, native-pixel raster.
+        transmit_native(out, raster, (height - raster.height) / 2)?;
+    }
     write!(out, "\x1b[{rows}B\r\n")
 }
 
@@ -51,7 +55,16 @@ pub(crate) fn transmit(
     rows: u32,
 ) -> io::Result<()> {
     // Compress before base64, as specified by the graphics protocol.
-    transmit_placement(out, &raster.compress()?, Some((columns, rows)), 0)
+    transmit_cells(out, &raster.compress()?, columns, rows)
+}
+
+pub(crate) fn transmit_cells(
+    out: &mut impl Write,
+    raster: &Compressed,
+    columns: u32,
+    rows: u32,
+) -> io::Result<()> {
+    transmit_placement(out, raster, Some((columns, rows)), 0)
 }
 
 /// Display native pixels without cell scaling. The caller moves to the starting
@@ -110,37 +123,6 @@ fn transmit_placement(
         out.write_all(b"\x1b\\")?;
     }
     Ok(())
-}
-
-/// Place straight RGBA pixels in a transparent cell-aligned rectangle.
-pub(crate) fn pad(raster: &Raster, width: u32, height: u32, x: u32, y: u32) -> io::Result<Raster> {
-    let pixels = u64::from(width) * u64::from(height);
-    let fits = x.checked_add(raster.width).is_some_and(|end| end <= width)
-        && y.checked_add(raster.height)
-            .is_some_and(|end| end <= height);
-    if !fits
-        || pixels == 0
-        || pixels > 8_000_000
-        || u64::from(raster.width) * u64::from(raster.height) * 4 != raster.rgba.len() as u64
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid padded image dimensions",
-        ));
-    }
-    let mut rgba = vec![0; pixels as usize * 4];
-    let bytes = raster.width as usize * 4;
-    for row in 0..raster.height {
-        let source = row as usize * bytes;
-        let destination = ((row + y) as usize * width as usize + x as usize) * 4;
-        rgba[destination..destination + bytes]
-            .copy_from_slice(&raster.rgba[source..source + bytes]);
-    }
-    Ok(Raster {
-        width,
-        height,
-        rgba,
-    })
 }
 
 #[cfg(test)]

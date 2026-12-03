@@ -45,7 +45,7 @@ and pixel checks with live-terminal validation.
 
 ## Terminal integration
 
-- Add bounded capability, theme/color, and geometry queries when input ownership
+- Add bounded capability and theme/color queries when input ownership
   permits. Preserve document stdin and navigation input, and retain fallbacks
   when queries fail. See [terminal discovery](terminal-detection.md).
 - Validate inline baselines, image placement, scrolling, and selection in Ghostty

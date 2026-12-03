@@ -26,6 +26,36 @@ pub struct Compressed {
 }
 
 impl Raster {
+    /// Place the pixels in a transparent rectangle.
+    pub(crate) fn padded(&self, width: u32, height: u32, x: u32, y: u32) -> io::Result<Self> {
+        let pixels = u64::from(width) * u64::from(height);
+        let fits = x.checked_add(self.width).is_some_and(|end| end <= width)
+            && y.checked_add(self.height).is_some_and(|end| end <= height);
+        if self.width == 0
+            || self.height == 0
+            || !fits
+            || pixels == 0
+            || pixels > 8_000_000
+            || u64::from(self.width) * u64::from(self.height) * 4 != self.rgba.len() as u64
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid padded image dimensions",
+            ));
+        }
+        let mut rgba = vec![0; pixels as usize * 4];
+        let bytes = self.width as usize * 4;
+        for (row, source) in self.rgba.chunks_exact(bytes).enumerate() {
+            let destination = ((row + y as usize) * width as usize + x as usize) * 4;
+            rgba[destination..destination + bytes].copy_from_slice(source);
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     pub fn compress(&self) -> io::Result<Compressed> {
         let expected = u64::from(self.width) * u64::from(self.height) * 4;
         if self.width == 0 || self.height == 0 || expected != self.rgba.len() as u64 {

@@ -188,23 +188,19 @@ each painted span. Source, optional projections, parser working storage, large
 individual blocks, and very long logical lines can still scale with input; this
 is not a constant-memory document reader.
 
-Equations are always transmitted whole at native size, so their pixels are
-zlib-compressed once, right after rasterization, and kept only in that form.
+Terminal equations are fitted, padded to whole cells, and compressed once.
 An LRU cache of at most 4,096 entries holds the compressed bytes within 8 MiB,
 indexed by a hash of its key; entries are compared in full. Keys include TeX,
-inline/display mode, font size, color, bounds, equation-numbering state, and the
-hash of the visible LaTeX macro bindings. A hit shares the compressed bytes, so
-it neither rasterizes nor compresses again; numbering is advanced exactly as on
-a miss. The pager retains
+inline/display mode, font size, color, bounds, cell dimensions, equation-numbering
+state, and the hash of the visible LaTeX macro bindings. A hit shares the
+compressed bytes and advances numbering exactly as on a miss. The pager retains
 this cache and the bounded Mermaid/SGF caches between renders, but resets equation
 numbering and all per-document work/output budgets. File-image loaders remain
 fresh so manual reloads still reread changed assets.
 
-Equations retain their layout dimensions and baselines, but transport their
-original rasters without adding transparent cell padding. Cursor movement and
-Kitty's within-cell vertical offset position native pixels; omitting the target
-cell rectangle prevents scaling. The pager records that offset and clips against
-viewport pixel boundaries. Ordinary image/diagram bands remain cell-aligned.
+Inline padding aligns the equation's baseline with the prose. Display padding
+centers the equation within its cells. Kitty receives the target cell rectangle
+so the terminal can scale it to the physical grid.
 Kitty transport applies fast zlib compression when it saves bytes, then encodes
 3,072-byte chunks into a 4,096-byte stack buffer. Transmissions still use
 terminal-allocated IDs, preserving earlier scrollback. The optional pager
@@ -257,12 +253,13 @@ requirements, and shared-library boundaries.
 - **Layout respects terminal cells.** Wrapping preserves graphemes and keeps
   images whole. Text and equations share the same width and margins, including
   when graphics are disabled. Inline layout reserves rows above and below the
-  baseline. Equation pixels use native-size placements; image bands use padded
-  cell rectangles. Space is reserved before drawing near the bottom of the terminal.
-- **Terminal discovery does not consume document input.** Current discovery uses
-  environment hints, geometry, and explicit overrides only; see
-  [terminal discovery](terminal-detection.md). Any future query handling must
-  preserve stdin and user input and have bounded timeouts.
+  baseline. Equations and image bands occupy explicit cell rectangles. Space is
+  reserved before drawing near the bottom of the terminal.
+- **Terminal discovery preserves document input.** Direct output uses environment
+  hints, window geometry, and explicit overrides. The pager can query missing
+  cell pixels on its controlling terminal. Its input decoder accepts a bounded
+  reply alongside user keys, and rendering proceeds while the reply is pending.
+  See [terminal discovery](terminal-detection.md).
 - **Optional rendering has bounded cost.** New highlighters, decoders, helpers,
   and caches need explicit work/allocation limits and lazy initialization.
   Disabled or absent features must not burden plain/source export. Exhausted

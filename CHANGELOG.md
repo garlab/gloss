@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Size inline and display equations in terminal cells so they scale with prose
+  in the pager and scrollback, including when terminal pixel dimensions are missing.
+- Draw pager equations at device resolution when the terminal supplies its cell
+  size in response to a query. This improves sharpness on high-density displays.
+- Give bold prose a distinct foreground color in the dark and light themes.
+
 ## 0.2.4 (2026-11-25)
 
 - Keep vertical bars inside Markdown table formulas, including absolute values

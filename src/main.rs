@@ -115,6 +115,16 @@ enum Math {
     Kitty,
 }
 
+impl Math {
+    fn uses_kitty(self, hint: bool) -> bool {
+        match self {
+            Self::Auto => hint,
+            Self::Tex => false,
+            Self::Kitty => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Images {
     Auto,
@@ -202,9 +212,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     let source = input.read(paging)?;
     if paging {
         #[cfg(unix)]
-        return gloss_cli::pager::run(source, input, args.watch, || {
-            args.render_options(Terminal::detect(), input_format)
-        })
+        return gloss_cli::pager::run_in_terminal(
+            source,
+            input,
+            args.watch,
+            matches!(input_format, Format::Markdown | Format::Latex)
+                && args.cell_size.is_none()
+                && args.math.uses_kitty(terminal.kitty_hint),
+            |terminal| args.render_options(terminal, input_format),
+        )
         .map_err(Into::into);
         #[cfg(not(unix))]
         return Err("the interactive pager currently requires a Unix terminal".into());
@@ -241,12 +257,7 @@ impl Args {
             terminal.geometry.cell_width = width;
             terminal.geometry.cell_height = height;
         }
-        let kitty = terminal.graphics_allowed
-            && match self.math {
-                Math::Auto => terminal.kitty_hint,
-                Math::Kitty => true,
-                Math::Tex => false,
-            };
+        let kitty = terminal.graphics_allowed && self.math.uses_kitty(terminal.kitty_hint);
         render::Options {
             styled: terminal.styled,
             links: terminal.links_allowed

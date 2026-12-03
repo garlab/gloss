@@ -1,4 +1,5 @@
 //! A controlling-terminal input channel keeps piped Markdown separate from keys.
+use crate::terminal::Geometry;
 use signal_hook::{SigId, consts::signal::*};
 use std::{
     fs::{File, OpenOptions},
@@ -13,6 +14,7 @@ use std::{
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Key {
+    CellSize(u16, u16),
     Char(char),
     Escape,
     Enter,
@@ -23,6 +25,19 @@ pub(super) enum Key {
     PageDown,
     Home,
     End,
+}
+
+/// XTWINOPS 16 replies with height first, then width, in device pixels.
+fn cell_size_reply(seq: &[u8]) -> Option<Key> {
+    let values = seq.strip_prefix(b"\x1b[6;")?.strip_suffix(b"t")?;
+    let (height, width) = std::str::from_utf8(values).ok()?.split_once(';')?;
+    let dimension = |value: &str| {
+        if value.len() > 3 || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<u16>().ok().filter(|n| (1..=512).contains(n))
+    };
+    Some(Key::CellSize(dimension(width)?, dimension(height)?))
 }
 
 #[derive(Default)]
@@ -74,7 +89,7 @@ impl Decoder {
                                 self.paste = true;
                                 None
                             }
-                            _ => None,
+                            _ => cell_size_reply(&seq),
                         };
                         if key.is_some() {
                             return key;
@@ -122,6 +137,13 @@ impl Decoder {
     }
 }
 
+#[derive(Default)]
+struct CellQuery {
+    grid: Option<Geometry>,
+    deadline: Option<Instant>,
+    measured: Option<(u16, u16)>,
+}
+
 pub(super) struct Session {
     input: File,
     output: BufWriter<io::Stdout>,
@@ -131,6 +153,7 @@ pub(super) struct Session {
     stop: Arc<AtomicBool>,
     suspend: Arc<AtomicBool>,
     decoder: Decoder,
+    cell_query: CellQuery,
 }
 impl Session {
     pub fn open() -> io::Result<Self> {
@@ -157,6 +180,7 @@ impl Session {
             stop: Arc::default(),
             suspend: Arc::default(),
             decoder: Decoder::default(),
+            cell_query: CellQuery::default(),
         };
         for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
             session.signals.push(signal_hook::flag::register(
@@ -173,6 +197,43 @@ impl Session {
     }
     pub fn out(&mut self) -> &mut BufWriter<io::Stdout> {
         &mut self.output
+    }
+    /// Ask once per grid. Rendering can use the last measurement while a reply
+    /// is in flight, or the normal estimate when there has been no reply.
+    pub fn cell_size(&mut self, grid: Option<Geometry>) -> io::Result<Option<(u16, u16)>> {
+        let Some(grid) = grid else {
+            self.cell_query = CellQuery::default();
+            return Ok(None);
+        };
+        let now = Instant::now();
+        if self.cell_query.grid != Some(grid)
+            && self
+                .cell_query
+                .deadline
+                .is_none_or(|deadline| now >= deadline)
+        {
+            self.output.write_all(b"\x1b[16t")?;
+            self.output.flush()?;
+            self.cell_query.grid = Some(grid);
+            self.cell_query.deadline = Some(now + Duration::from_secs(1));
+        }
+        Ok(self.cell_query.measured)
+    }
+
+    pub fn accept_cell_size(&mut self, width: u16, height: u16) -> bool {
+        if self
+            .cell_query
+            .deadline
+            .take()
+            .is_some_and(|d| Instant::now() <= d)
+        {
+            return self.cell_query.measured.replace((width, height)) != Some((width, height));
+        }
+        false
+    }
+
+    pub fn refresh_cell_size(&mut self) {
+        self.cell_query.grid = None;
     }
     fn enter(&mut self) -> io::Result<()> {
         let mut raw = self.saved;
@@ -212,6 +273,7 @@ impl Session {
         self.leave();
         signal_hook::low_level::raise(SIGSTOP)?;
         self.decoder = Decoder::default();
+        self.cell_query = CellQuery::default();
         self.enter()
     }
     pub fn key(&mut self, timeout_ms: i32, wakeup: RawFd) -> io::Result<Option<Key>> {
@@ -283,6 +345,30 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cell_size_replies_share_the_input_stream_with_keys() {
+        let mut decoder = Decoder::default();
+        decoder.bytes.extend_from_slice(b"/\x1b[6;37;");
+        assert_eq!(decoder.next(), Some(Key::Char('/')));
+        assert_eq!(decoder.next(), None);
+        decoder.bytes.extend_from_slice(b"17tx");
+        assert_eq!(decoder.next(), Some(Key::CellSize(17, 37)));
+        assert_eq!(decoder.next(), Some(Key::Char('x')));
+        for sequence in [
+            b"\x1b[6;0;17t".as_slice(),
+            b"\x1b[6;37;513t",
+            b"\x1b[6;+37;17t",
+            b"\x1b[6;37;0017t",
+            b"\x1b[6;37;17;1t",
+            b"\x1b[4;37;17t",
+            b"\x1b[200~\x1b[6;37;17t\x1b[201~",
+        ] {
+            decoder.bytes.extend_from_slice(sequence);
+            decoder.bytes.push(b'j');
+            assert_eq!(decoder.next(), Some(Key::Char('j')));
+        }
+    }
+
     #[test]
     fn fragmented_keys_and_pastes_do_not_leak_commands() {
         let mut decoder = Decoder::default();

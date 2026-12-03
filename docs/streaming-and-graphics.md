@@ -146,13 +146,12 @@ commit generated corpora, raw results, or captured terminal output.
 
 ## Native-pixel equation transport
 
-Equations now retain their original raster dimensions during transport. Layout
-still reserves the same cell rows and columns; the writer moves to the starting
-cell and uses a within-cell vertical offset instead of allocating a transparent
-cell-sized copy. It omits Kitty's target `c`/`r` rectangle to preserve native
-pixel size. The pager records offsets and clips in source pixels, including
-partial first/last rows. Ordinary image and diagram bands keep their existing
-transport and output accounting. See the
+The measured version transmitted each equation at its original raster dimensions.
+Its writer reserved rows and columns, moved to the starting cell, and supplied a
+within-cell vertical offset. Omitting Kitty's target `c`/`r` rectangle displayed
+the image at native pixel size. The current renderer pads and compresses each
+equation once and supplies a target rectangle so math follows the terminal's
+text size when reported pixel dimensions are missing or inaccurate. See the
 [Kitty placement protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/#controlling-displayed-image-layout).
 
 On the same hardware and release profile described in [pager measurements](pager.md#reload-and-reflow-performance),
